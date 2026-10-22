@@ -1,0 +1,146 @@
+#!/bin/bash
+# Manage folders that run Claude Code on a remote sandbox.
+#
+#   claude-remote add <sandbox> <repo> --host <host> [--user <user>] [--dir <path>] [--xirp] [--no-check]
+#   claude-remote list
+#   claude-remote remove <path>
+#   claude-remote doctor
+#
+# `add` creates a placeholder folder (default ~/ClaudeRemote/<sandbox>/<repo>)
+# and maps it to <user>@<host>:<repo>. Running `claude` in that folder, from a
+# terminal or from a harness like Xirp, starts the session on the remote.
+set -euo pipefail
+
+mappings=${CLAUDE_REMOTE_CONFIG:-$HOME/.config/claude-remote/mappings}
+
+die() {
+  printf 'claude-remote: %s\n' "$*" >&2
+  exit 1
+}
+
+usage() {
+  sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+remote() {
+  local user=$1 host=$2
+  shift 2
+  # shellcheck disable=SC2086
+  ssh -T -o BatchMode=yes -o ConnectTimeout=5 ${CLAUDE_REMOTE_SSH_OPTS:-} "$user@$host" "$@"
+}
+
+drop_mapping() {
+  local dir=$1 tmp
+  [ -f "$mappings" ] || return 0
+  tmp=$(mktemp)
+  awk -F'\t' -v d="$dir" '$1 != d' "$mappings" >"$tmp"
+  mv "$tmp" "$mappings"
+}
+
+cmd_add() {
+  local sandbox='' repo='' host='' user='' dir='' xirp=0 check=1
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --host) host=${2:?}; shift ;;
+      --user) user=${2:?}; shift ;;
+      --dir) dir=${2:?}; shift ;;
+      --xirp) xirp=1 ;;
+      --no-check) check=0 ;;
+      -*) die "unknown option: $1" ;;
+      *)
+        if [ -z "$sandbox" ]; then sandbox=$1
+        elif [ -z "$repo" ]; then repo=$1
+        else die "unexpected argument: $1"
+        fi
+        ;;
+    esac
+    shift
+  done
+  [ -n "$sandbox" ] && [ -n "$repo" ] && [ -n "$host" ] || usage 1
+  [[ $repo =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "invalid repo name: $repo"
+  user=${user:-cr-$sandbox}
+  dir=${dir:-$HOME/ClaudeRemote/$sandbox/$repo}
+
+  if [ "$check" = 1 ]; then
+    echo "Checking $user@$host ..."
+    local repos
+    repos=$(remote "$user" "$host" list) || die "could not reach $user@$host (is the key authorized? try --no-check to skip)"
+    printf '%s\n' "$repos" | grep -qx "$repo" || die "repo '$repo' not found in sandbox. Available: $(printf '%s' "$repos" | tr '\n' ' ')"
+  fi
+
+  mkdir -p "$dir"
+  dir=$(cd "$dir" && pwd -P)
+  if [ ! -e "$dir/.git" ]; then
+    cat >"$dir/README.md" <<EOF
+# $repo (remote)
+
+Placeholder for \`$user@$host:$repo\`. Running \`claude\` in this folder starts
+the session on that machine via claude-remote. The real files live there, not here.
+EOF
+    git -C "$dir" init -q
+    git -C "$dir" add README.md
+    git -C "$dir" -c user.name=claude-remote -c user.email=claude-remote@localhost \
+      commit -q -m "claude-remote placeholder"
+  fi
+
+  mkdir -p "$(dirname "$mappings")"
+  drop_mapping "$dir"
+  printf '%s\t%s\t%s\t%s\n' "$dir" "$host" "$user" "$repo" >>"$mappings"
+  echo "Mapped $dir -> $user@$host:$repo"
+
+  if [ "$xirp" = 1 ]; then
+    command -v xirp >/dev/null || die "xirp CLI not found on PATH"
+    xirp project add "$dir" --name "$repo ($sandbox)"
+  else
+    echo "To use it from Xirp: xirp project add \"$dir\" --name \"$repo ($sandbox)\""
+  fi
+}
+
+cmd_list() {
+  [ -s "$mappings" ] || { echo "No mappings yet."; return; }
+  awk -F'\t' '$1 !~ /^#/ && NF >= 4 { printf "%s\n    -> %s@%s:%s\n", $1, $3, $2, $4 }' "$mappings"
+}
+
+cmd_remove() {
+  [ $# -eq 1 ] || usage 1
+  local dir
+  dir=$(cd "$1" 2>/dev/null && pwd -P) || dir=$1
+  [ -f "$mappings" ] && awk -F'\t' -v d="$dir" '$1 == d { f = 1 } END { exit !f }' "$mappings" ||
+    die "no mapping for $dir"
+  drop_mapping "$dir"
+  echo "Removed mapping for $dir (folder left in place)"
+}
+
+cmd_doctor() {
+  local found
+  found=$(command -v claude || true)
+  echo "claude on PATH: ${found:-none}"
+  case $found in
+    */claude-remote/bin/claude) echo "    ok: the shim is first on PATH" ;;
+    *) echo "    WARNING: the shim is not first on PATH; open a new shell or rerun client/install.sh" ;;
+  esac
+  [ -s "$mappings" ] || { echo "No mappings yet."; return; }
+
+  local seen='' dir host user repo
+  while IFS=$'\t' read -r dir host user repo; do
+    case $dir in '' | '#'*) continue ;; esac
+    case " $seen " in *" $user@$host "*) continue ;; esac
+    seen="$seen $user@$host"
+    echo
+    echo "== $user@$host"
+    remote "$user" "$host" doctor || echo "    unreachable"
+  done <"$mappings"
+}
+
+[ $# -ge 1 ] || usage 1
+sub=$1
+shift
+case $sub in
+  add) cmd_add "$@" ;;
+  list | ls) cmd_list ;;
+  remove | rm) cmd_remove "$@" ;;
+  doctor) cmd_doctor ;;
+  -h | --help | help) usage ;;
+  *) die "unknown command: $sub" ;;
+esac

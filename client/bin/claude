@@ -1,0 +1,71 @@
+#!/bin/bash
+# claude-remote shim. Put this directory ahead of the real claude on PATH.
+#
+# Inside a folder listed in ~/.config/claude-remote/mappings, `claude ...`
+# runs on the remote sandbox over SSH with the same arguments. Anywhere else
+# it hands off to the real local claude untouched.
+#
+# Kept compatible with macOS's bash 3.2.
+set -euo pipefail
+
+self_dir=$(cd "$(dirname "$0")" && pwd -P)
+mappings=${CLAUDE_REMOTE_CONFIG:-$HOME/.config/claude-remote/mappings}
+
+run_local() {
+  local real=${CLAUDE_REMOTE_REAL:-}
+  if [ -z "$real" ]; then
+    local dir
+    local IFS=:
+    for dir in $PATH; do
+      [ -n "$dir" ] && [ -d "$dir" ] || continue
+      [ "$(cd "$dir" && pwd -P)" = "$self_dir" ] && continue
+      if [ -x "$dir/claude" ]; then
+        real=$dir/claude
+        break
+      fi
+    done
+  fi
+  if [ -z "$real" ]; then
+    echo "claude-remote: no local claude found on PATH (set CLAUDE_REMOTE_REAL)" >&2
+    exit 127
+  fi
+  exec "$real" "$@"
+}
+
+[ -r "$mappings" ] || run_local "$@"
+
+cwd=$(pwd -P)
+best_dir='' host='' user='' repo=''
+while IFS=$'\t' read -r m_dir m_host m_user m_repo || [ -n "$m_dir" ]; do
+  case $m_dir in '' | '#'*) continue ;; esac
+  case "$cwd/" in
+    "$m_dir"/*)
+      if [ ${#m_dir} -gt ${#best_dir} ]; then
+        best_dir=$m_dir host=$m_host user=$m_user repo=$m_repo
+      fi
+      ;;
+  esac
+done <"$mappings"
+
+[ -n "$best_dir" ] || run_local "$@"
+
+payload=$(
+  {
+    for name in TERM COLORTERM LANG LC_ALL; do
+      if [ -n "${!name:-}" ]; then printf 'E:%s=%s\0' "$name" "${!name}"; fi
+    done
+    for name in $(compgen -e | grep '^CHIRP_' || true); do
+      printf 'E:%s=%s\0' "$name" "${!name}"
+    done
+    for arg in "$@"; do
+      printf 'A:%s\0' "$arg"
+    done
+  } | base64 | tr -d '\n'
+)
+
+if [ -t 0 ]; then tty_flag=-t; else tty_flag=-T; fi
+
+# CLAUDE_REMOTE_SSH_OPTS: extra ssh options, e.g. "-i ~/.ssh/pi_key"
+# shellcheck disable=SC2086
+exec ssh $tty_flag -o ServerAliveInterval=30 ${CLAUDE_REMOTE_SSH_OPTS:-} \
+  "$user@$host" run "$repo" "${payload:--}"
