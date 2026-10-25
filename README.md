@@ -53,7 +53,8 @@ For private repos, run once with `--gen-key`, add the printed key as a GitHub *d
 
 ```bash
 client/install.sh            # or --link while hacking on this repo
-# open a new terminal, and quit/reopen Xirp so it picks up the new PATH
+# open a new terminal, then either quit/reopen Xirp so it picks up the new PATH,
+# or run `claude-remote xirp-pin` (see Xirp compatibility below)
 ```
 
 ### 4. Map a repo
@@ -77,6 +78,22 @@ xirp session new --project ~/ClaudeRemote/demo/api --no-worktree --goal "…"
 
 In worktree mode Xirp would run from a worktree of the empty placeholder, outside the mapped folder, and fall back to local Claude.
 
+## Xirp compatibility
+
+Tested with Xirp 0.59.0 and 0.60.0. Xirp's launcher finds `claude` in one of two ways:
+
+1. **By name on PATH** (the default). `client/install.sh` puts the shim first on PATH, and Xirp picks it up after a restart.
+2. **A pinned path.** Since 0.60, the launcher can remember a fixed `claude` location in `~/.squab/harnesses/claude.json` and use it instead of PATH. Xirp writes this file when you install or update Claude from inside Xirp. If it points at the real `claude`, Xirp skips the shim and linked folders quietly run locally on the empty placeholder.
+
+`claude-remote doctor` reports which of these Xirp is using and warns when a pin bypasses the shim. To point the pin at the shim yourself (this also means you don't need to restart Xirp):
+
+```bash
+claude-remote xirp-pin            # pin Xirp's claude to the shim; backs up any existing pin
+claude-remote xirp-pin --unpin    # restore the previous pin, or go back to PATH lookup
+```
+
+The pin file is an undocumented Xirp internal, so treat `xirp-pin` as best effort. Run `claude-remote doctor` after each Xirp update and after using Xirp's "Update Claude", which overwrites the pin.
+
 ## Try it without a Pi
 
 Needs Docker. A container stands in for the Pi (Debian + sshd, arm64 on Apple Silicon):
@@ -98,7 +115,7 @@ Restart Xirp, start a session on **Hello-World (demo)** with worktrees off, run 
 ## Uninstall
 
 ```bash
-client/uninstall.sh [--purge]   # Mac: removes the shim and PATH lines (--purge also removes mappings)
+client/uninstall.sh [--purge]   # Mac: removes the shim, PATH lines and a shim pin (--purge also removes mappings)
 ```
 
 On the Pi, delete a sandbox with `sudo userdel -r cr-<sandbox> && sudo rm -rf /srv/claude-remote/<sandbox> /etc/claude-remote/authorized_keys/cr-<sandbox>`. Remove everything with `sudo rm -rf /etc/ssh/sshd_config.d/claude-remote.conf /usr/local/bin/claude-remote-entry /etc/claude-remote` and then reload sshd.

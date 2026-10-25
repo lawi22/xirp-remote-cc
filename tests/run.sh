@@ -106,6 +106,24 @@ check "subdir maps to repo" "REMOTE pwd=$tmp/srv/demo/myrepo" "$out"
 out=$(shim "$tmp/elsewhere" --version)
 check "unmapped dir runs local claude via PATH" "LOCAL claude --version" "$out"
 
+mkdir -p "$tmp/shim-copy"
+cp "$repo_root/client/bin/claude" "$tmp/shim-copy/claude"
+(cd "$tmp/elsewhere" && CLAUDE_REMOTE_CONFIG="$tmp/mappings" \
+  PATH="$repo_root/client/bin:$tmp/shim-copy:$tmp/local-bin:/usr/bin:/bin" \
+  exec "$repo_root/client/bin/claude" --version) >"$tmp/loop.out" 2>&1 &
+loop_pid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  kill -0 "$loop_pid" 2>/dev/null || break
+  sleep 0.25
+done
+if kill -0 "$loop_pid" 2>/dev/null; then
+  # The shims exec into each other, so the loop keeps this pid.
+  kill -9 "$loop_pid" 2>/dev/null
+  echo "still running after 5s (hand-off loop)" >>"$tmp/loop.out"
+fi
+wait "$loop_pid" 2>/dev/null
+check "two shim copies on PATH don't loop" "LOCAL claude --version" "$(cat "$tmp/loop.out")"
+
 out=$(cd "$tmp/elsewhere" && CLAUDE_REMOTE_CONFIG="$tmp/mappings" CLAUDE_REMOTE_REAL="$tmp/local-bin/claude" \
   PATH="$repo_root/client/bin:/usr/bin:/bin" "$repo_root/client/bin/claude" -c 2>&1)
 check "CLAUDE_REMOTE_REAL override" "LOCAL claude -c" "$out"
@@ -140,6 +158,44 @@ check "add is idempotent" "1" "$(grep -c myrepo "$tmp/cli-mappings")"
 check "list" "-> cr-demo@pi.local:myrepo" "$(cli list)"
 check "remove" "Removed mapping" "$(cli remove "$tmp/home/ClaudeRemote/demo/myrepo")"
 check "remove unknown" "no mapping for" "$(cli remove "$tmp/nowhere")"
+
+# --- Xirp harness pin ---------------------------------------------------------
+pin_home=$tmp/pinhome
+pin=$tmp/squab/harnesses/claude.json
+mkdir -p "$pin_home/.local/share/claude-remote/bin" "$tmp/squab/harnesses"
+cp "$repo_root/client/bin/claude" "$pin_home/.local/share/claude-remote/bin/claude"
+printf '#!/bin/bash\necho "$*" >>"%s/xirp.log"\n' "$tmp" >"$tmp/fake-bin/xirp"
+chmod +x "$tmp/fake-bin/xirp"
+pcli() { HOME="$pin_home" SQUAB_DIR="$tmp/squab" CLAUDE_REMOTE_CONFIG="$tmp/no-mappings" \
+  PATH="$pin_home/.local/share/claude-remote/bin:$tmp/fake-bin:$tmp/local-bin:/usr/bin:/bin" \
+  "$repo_root/client/bin/claude-remote" "$@" 2>&1; }
+
+check "doctor: no pin" "no pin, finds claude via PATH" "$(pcli doctor)"
+printf '{\n  "schema": "squab.harness-executable/v1",\n  "agentName": "claude",\n  "binaryPath": "/opt/real/claude",\n  "version": "9.9.9"\n}\n' >"$pin"
+check "doctor: foreign pin warns" "WARNING: Xirp skips the shim" "$(pcli doctor)"
+
+out=$(pcli xirp-pin)
+check "xirp-pin backs up foreign pin" "Saved Xirp's previous pin (/opt/real/claude)" "$out"
+check "xirp-pin pins shim" "Pinned Xirp's claude to $pin_home/.local/share/claude-remote/bin/claude" "$out"
+check "pin schema" '"schema": "squab.harness-executable/v1"' "$(cat "$pin")"
+check "pin binaryPath" "\"binaryPath\": \"$pin_home/.local/share/claude-remote/bin/claude\"" "$(cat "$pin")"
+check "pin version from local claude" '"version": "LOCAL claude --version"' "$(cat "$pin")"
+check "pin mode 0600" "-rw-------" "$(ls -l "$pin")"
+if command -v python3 >/dev/null; then
+  check "pin is valid JSON" "ok" "$(python3 -c 'import json,sys; json.load(open(sys.argv[1])); print("ok")' "$pin" 2>&1)"
+fi
+check "xirp-pin refreshes Xirp" "api send agents:list --param refresh=true" "$(cat "$tmp/xirp.log")"
+check "doctor: pinned to shim" "Xirp: pinned to the shim" "$(pcli doctor)"
+check "xirp-pin is idempotent" "already pinned" "$(pcli xirp-pin)"
+
+check "unpin restores backup" "Restored Xirp's previous pin (/opt/real/claude)" "$(pcli xirp-pin --unpin)"
+check "unpin removes foreign pin" "Removed the pin" "$(pcli xirp-pin --unpin)"
+check "unpin with no pin" "No pin to remove" "$(pcli xirp-pin --unpin)"
+
+pcli xirp-pin >/dev/null
+out=$(HOME="$pin_home" SQUAB_DIR="$tmp/squab" "$repo_root/client/uninstall.sh" 2>&1)
+check "uninstall removes shim pin" "Removed Xirp's claude pin" "$out"
+check "uninstall leaves no pin" "absent" "$([ -e "$pin" ] && echo present || echo absent)"
 
 echo
 echo "$pass passed, $fail failed"

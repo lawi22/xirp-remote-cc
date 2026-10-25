@@ -14,11 +14,16 @@ mappings=${CLAUDE_REMOTE_CONFIG:-$HOME/.config/claude-remote/mappings}
 run_local() {
   local real=${CLAUDE_REMOTE_REAL:-}
   if [ -z "$real" ]; then
-    local dir
+    # Every shim adds its directory to CLAUDE_REMOTE_SKIP before handing off,
+    # so with two shim copies on PATH (repo checkout + installed copy) the
+    # second one skips the first instead of bouncing back to it forever.
+    export CLAUDE_REMOTE_SKIP="${CLAUDE_REMOTE_SKIP:+$CLAUDE_REMOTE_SKIP:}$self_dir"
+    local dir phys
     local IFS=:
     for dir in $PATH; do
       [ -n "$dir" ] && [ -d "$dir" ] || continue
-      [ "$(cd "$dir" && pwd -P)" = "$self_dir" ] && continue
+      phys=$(cd "$dir" && pwd -P)
+      case ":$CLAUDE_REMOTE_SKIP:" in *":$phys:"*) continue ;; esac
       if [ -x "$dir/claude" ]; then
         real=$dir/claude
         break

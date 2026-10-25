@@ -5,13 +5,21 @@
 #   claude-remote list
 #   claude-remote remove <path>
 #   claude-remote doctor
+#   claude-remote xirp-pin [--unpin]
 #
 # `add` creates a placeholder folder (default ~/ClaudeRemote/<sandbox>/<repo>)
 # and maps it to <user>@<host>:<repo>. Running `claude` in that folder, from a
 # terminal or from a harness like Xirp, starts the session on the remote.
+#
+# `xirp-pin` makes Xirp launch the shim by absolute path instead of searching
+# PATH. It writes Xirp's undocumented harness pin file, so treat it as best
+# effort; Xirp's own "Update Claude" overwrites it (doctor will tell you).
 set -euo pipefail
 
 mappings=${CLAUDE_REMOTE_CONFIG:-$HOME/.config/claude-remote/mappings}
+shim=${CLAUDE_REMOTE_SHIM:-$HOME/.local/share/claude-remote/bin/claude}
+pin_file=${SQUAB_DIR:-$HOME/.squab}/harnesses/claude.json
+pin_schema=squab.harness-executable/v1
 
 die() {
   printf 'claude-remote: %s\n' "$*" >&2
@@ -19,8 +27,31 @@ die() {
 }
 
 usage() {
-  sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
+}
+
+# Prints the binaryPath of Xirp's claude pin, or nothing if there is no pin.
+pin_target() {
+  [ -f "$1" ] || return 0
+  sed -n 's/.*"binaryPath"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n1
+}
+
+is_shim() {
+  [ -n "$1" ] && [ -e "$1" ] && [ -e "$shim" ] || return 1
+  [ "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" = "$(cd "$(dirname "$shim")" && pwd -P)/$(basename "$shim")" ]
+}
+
+json_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+refresh_xirp() {
+  if command -v xirp >/dev/null && xirp api send agents:list --param refresh=true >/dev/null 2>&1; then
+    echo "Xirp refreshed; new sessions use the change"
+  else
+    echo "New Xirp sessions pick this up when they start (restart Xirp if not)"
+  fi
 }
 
 remote() {
@@ -120,6 +151,19 @@ cmd_doctor() {
     */claude-remote/bin/claude) echo "    ok: the shim is first on PATH" ;;
     *) echo "    WARNING: the shim is not first on PATH; open a new shell or rerun client/install.sh" ;;
   esac
+
+  local pinned
+  pinned=$(pin_target "$pin_file")
+  if [ ! -f "$pin_file" ]; then
+    echo "Xirp: no pin, finds claude via PATH"
+  elif is_shim "$pinned"; then
+    echo "Xirp: pinned to the shim"
+    echo "    ok: Xirp always launches the shim"
+  else
+    echo "Xirp: pinned to ${pinned:-an unreadable path}"
+    echo "    WARNING: Xirp skips the shim, so remote folders run locally. Fix: claude-remote xirp-pin"
+  fi
+
   [ -s "$mappings" ] || { echo "No mappings yet."; return; }
 
   local seen='' dir host user repo
@@ -133,6 +177,59 @@ cmd_doctor() {
   done <"$mappings"
 }
 
+cmd_xirp_pin() {
+  case ${1:-} in
+    '') ;;
+    --unpin)
+      if [ -f "$pin_file.bak" ]; then
+        mv "$pin_file.bak" "$pin_file"
+        echo "Restored Xirp's previous pin ($(pin_target "$pin_file"))"
+      elif [ -f "$pin_file" ]; then
+        rm -f "$pin_file"
+        echo "Removed the pin; Xirp finds claude via PATH again"
+      else
+        echo "No pin to remove"
+        return
+      fi
+      refresh_xirp
+      return
+      ;;
+    *) usage 1 ;;
+  esac
+
+  [ -x "$shim" ] || die "shim not found at $shim; run client/install.sh first"
+  local current version dir tmp
+  current=$(pin_target "$pin_file")
+  if is_shim "$current"; then
+    echo "Xirp is already pinned to the shim"
+    return
+  fi
+  # Run from / so the shim hands off to the local claude.
+  version=$(cd / && "$shim" --version 2>/dev/null | head -n1) || true
+  [ -n "$version" ] || die "'$shim --version' failed; is the real claude installed?"
+
+  dir=$(dirname "$pin_file")
+  mkdir -p "$dir"
+  chmod 0700 "$dir"
+  if [ -f "$pin_file" ]; then
+    cp -p "$pin_file" "$pin_file.bak"
+    echo "Saved Xirp's previous pin ($current) to $pin_file.bak"
+  fi
+  tmp=$(mktemp "$dir/.claude.json.XXXXXX")
+  cat >"$tmp" <<EOF
+{
+  "schema": "$pin_schema",
+  "agentName": "claude",
+  "binaryPath": "$(json_escape "$shim")",
+  "version": "$(json_escape "$version")"
+}
+EOF
+  chmod 0600 "$tmp"
+  mv "$tmp" "$pin_file"
+  echo "Pinned Xirp's claude to $shim"
+  refresh_xirp
+}
+
 [ $# -ge 1 ] || usage 1
 sub=$1
 shift
@@ -141,6 +238,7 @@ case $sub in
   list | ls) cmd_list ;;
   remove | rm) cmd_remove "$@" ;;
   doctor) cmd_doctor ;;
+  xirp-pin) cmd_xirp_pin "$@" ;;
   -h | --help | help) usage ;;
   *) die "unknown command: $sub" ;;
 esac

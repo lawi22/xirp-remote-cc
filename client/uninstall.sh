@@ -7,6 +7,19 @@
 # Placeholder folders (~/ClaudeRemote/...) and Xirp projects are left alone.
 set -euo pipefail
 
+# If Xirp is pinned to the shim (claude-remote xirp-pin), undo that first so
+# Xirp doesn't keep launching a file that is about to disappear.
+pin=${SQUAB_DIR:-$HOME/.squab}/harnesses/claude.json
+if [ -f "$pin" ] && grep -qF '/.local/share/claude-remote/bin/claude' "$pin"; then
+  if [ -f "$pin.bak" ]; then
+    mv "$pin.bak" "$pin"
+    echo "Restored Xirp's previous claude pin"
+  else
+    rm -f "$pin"
+    echo "Removed Xirp's claude pin; Xirp finds claude via PATH again"
+  fi
+fi
+
 rm -rf "$HOME/.local/share/claude-remote"
 echo "Removed ~/.local/share/claude-remote"
 
