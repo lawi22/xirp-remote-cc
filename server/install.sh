@@ -72,6 +72,18 @@ fi
 
 echo "==> Claude Code managed settings"
 managed=/etc/claude-code/managed-settings.json
+if [ "$claude_sandbox" = 1 ]; then
+  # The managed settings make the sandbox mandatory: if bubblewrap can't start,
+  # every Bash command is blocked instead of running unconfined. Check now.
+  if su -s /bin/sh nobody -c 'bwrap --ro-bind / / --proc /proc --dev /dev --unshare-pid true' >/dev/null 2>&1; then
+    echo "    bubblewrap works for unprivileged users"
+  else
+    echo "    WARNING: bubblewrap can't start here, so Claude would refuse every Bash command."
+    echo "    Common causes: unprivileged user namespaces disabled (Ubuntu 24.04+ AppArmor:"
+    echo "    sysctl kernel.apparmor_restrict_unprivileged_userns), or a container with a masked /proc."
+    echo "    Fix that, or rerun with --no-claude-sandbox to rely on the Linux user boundary alone."
+  fi
+fi
 if [ "$claude_sandbox" = 0 ]; then
   echo "    skipped (--no-claude-sandbox)"
 elif [ -e "$managed" ] && ! cmp -s "$here/managed-settings.json" "$managed" && [ "$force_settings" = 0 ]; then

@@ -20,7 +20,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo_root=$(cd "$here/../.." && pwd -P)
 state=${PI_SIM_STATE:-$here/.state}
-name=claude-remote-pi
+name=${PI_SIM_NAME:-claude-remote-pi}
 port=${PI_SIM_PORT:-2222}
 
 mkdir -p "$state"
@@ -36,7 +36,10 @@ cmd_up() {
   docker rm -f "$name" >/dev/null 2>&1 || true
   echo "==> Building image"
   docker build -q -t claude-remote-pi -f "$here/Dockerfile" "$repo_root" >/dev/null
-  docker run -d --name "$name" --hostname fakepi -p "127.0.0.1:$port:22" claude-remote-pi >/dev/null
+  # systempaths=unconfined unmasks /proc so bubblewrap (Claude's Bash sandbox)
+  # can mount it, like on a real Pi. It loosens this local test container only.
+  docker run -d --name "$name" --hostname fakepi --security-opt systempaths=unconfined \
+    -p "127.0.0.1:$port:22" claude-remote-pi >/dev/null
 
   [ -f "$state/id_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -C pi-sim -f "$state/id_ed25519"
   cat >"$ssh_config" <<EOF
@@ -108,6 +111,14 @@ cmd_check() {
   (cd "$state" && PATH=$shim_path claude --version >/dev/null 2>&1)
   after=$(docker logs "$name" 2>&1 | grep -c 'Accepted publickey')
   expect "unmapped folder stays local" "^0$" "$((after - before))"
+
+  echo "Claude sandbox (on the fake Pi)"
+  expect "bubblewrap works for the sandbox user" "^ok$" \
+    "$(as_sandbox cr-demo 'bwrap --ro-bind / / --proc /proc --dev /dev --unshare-pid true && echo ok')"
+  local managed
+  managed=$(pi cat /etc/claude-code/managed-settings.json 2>&1)
+  expect "no unsandboxed fallback" '"allowUnsandboxedCommands": false' "$managed"
+  expect "fail if sandbox unavailable" '"failIfUnavailable": true' "$managed"
 
   echo "Isolation (on the fake Pi, as cr-demo)"
   expect "cannot list other sandbox" "Permission denied" "$(as_sandbox cr-demo 'ls /srv/claude-remote/other')"

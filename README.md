@@ -32,7 +32,7 @@ git clone <this repo> xirp-remote-cc && cd xirp-remote-cc
 sudo server/install.sh
 ```
 
-This installs git, bubblewrap and socat, the entry point, an sshd drop-in that locks every `cr-*` user to that entry point, and `/etc/claude-code/managed-settings.json`. That file turns on Claude Code's own sandbox and denies reads of SSH keys and tokens. **It applies to every user on the machine, including you.** Use `--no-claude-sandbox` to skip it.
+This installs git, bubblewrap and socat, the entry point, an sshd drop-in that locks every `cr-*` user to that entry point, and `/etc/claude-code/managed-settings.json`. That file turns on Claude Code's own sandbox and denies reads of SSH keys and tokens. **It applies to every user on the machine, including you.** The sandbox is mandatory: if bubblewrap can't start, Claude blocks Bash commands instead of running them unprotected. `install.sh` tests bubblewrap and warns if it fails; common causes are Ubuntu 24.04+'s AppArmor restriction on user namespaces and Docker's masked `/proc`. Use `--no-claude-sandbox` to skip the managed settings and rely on the Linux user boundary alone.
 
 ### 2. Create a sandbox
 
@@ -127,7 +127,7 @@ On the Pi, delete a sandbox with `sudo userdel -r cr-<sandbox> && sudo rm -rf /s
 | One Linux user per sandbox, home `0700`, repos `0700` | Reading or writing other sandboxes, other users' homes, system files |
 | sshd `ForceCommand` + root-owned `authorized_keys` | Getting a shell, running other commands, port/agent/X11 forwarding, or the sandbox editing its own keys |
 | `claude-remote-entry` | Only `run <repo>`, `list`, `doctor`; repo names validated; only `TERM`, `COLORTERM`, `LANG`, `LC_ALL`, `CHIRP_*` env passed through |
-| Claude Code managed settings | Defence in depth: bubblewrap sandbox for Bash, deny reading `~/.ssh` and the token file |
+| Claude Code managed settings | Defence in depth: a mandatory bubblewrap sandbox for Bash (no unsandboxed retries, and commands are blocked if the sandbox can't start), deny reading `~/.ssh` and the token file |
 
 What a sandbox **can** do: anything its user can do with its own files, use the network (`git push` and package installs included), and use its Claude token. Give it deploy keys scoped to its repos, not your personal GitHub key. Default Debian and Raspberry Pi OS home directories are `0755`, which lets sandboxes read your admin user's files. `provision.sh` warns about this, and `--lock-homes` changes them to `0750`.
 
