@@ -80,7 +80,7 @@ In worktree mode Xirp would run from a worktree of the empty placeholder, outsid
 
 ## Xirp compatibility
 
-Tested with Xirp 0.59.0 and 0.60.0. Xirp's launcher finds `claude` in one of two ways:
+Tested with Xirp 0.59.0, 0.60.0 and 0.61.0. Xirp's launcher finds `claude` in one of two ways:
 
 1. **By name on PATH** (the default). `client/install.sh` puts the shim first on PATH, and Xirp picks it up after a restart.
 2. **A pinned path.** Since 0.60, the launcher can remember a fixed `claude` location in `~/.squab/harnesses/claude.json` and use it instead of PATH. Xirp writes this file when you install or update Claude from inside Xirp. If it points at the real `claude`, Xirp skips the shim and linked folders quietly run locally on the empty placeholder.

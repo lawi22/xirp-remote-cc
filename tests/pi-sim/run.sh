@@ -105,7 +105,8 @@ cmd_check() {
   expect "...and actually went over ssh" "^[1-9]" "$((after - before))"
   expect "works with a real tty (like Xirp)" "[0-9]+\.[0-9]+\.[0-9]+" \
     "$(cd "$placeholder" && PATH=$shim_path script -q /dev/null claude --version 2>&1)"
-  expect "reaches remote claude (unauthenticated)" "log ?in|auth|api key|token" \
+  # Before /login claude asks for auth; after it, it answers. Either proves the hop.
+  expect "reaches remote claude" "log ?in|auth|api key|token|(^|[^a-z])(hi|hello|hey)([^a-z]|$)" \
     "$(cd "$placeholder" && PATH=$shim_path claude -p 'say hi' 2>&1 | tr 'A-Z' 'a-z')"
   before=$(docker logs "$name" 2>&1 | grep -c 'Accepted publickey')
   (cd "$state" && PATH=$shim_path claude --version >/dev/null 2>&1)
